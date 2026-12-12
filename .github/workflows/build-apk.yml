@@ -12,6 +12,11 @@ permissions:
 
 env:
   REPO_NAME: GitBuild
+  EXPECTED_APPLICATION_ID: com.cmyk.gitbuild
+  EXPECTED_VERSION_NAME: 0.1.51
+  EXPECTED_VERSION_CODE: '52'
+  EXPECTED_KEYSTORE_SHA256: f3381ff7fd3f73f370a982ee0384c933f2e8fe6c83445c4a0817c10930dd7ab3
+  EXPECTED_CERT_SHA256: 27FDC42F92FA7E139926F37EB3E3A3B2A565A242E492D3C8C2A5816D346F8CF0
 
 jobs:
   build:
@@ -51,24 +56,39 @@ jobs:
           rm -rf project
           mkdir project
           unzip -q source.zip -d project
+          test -f project/app/build.gradle
+          test -f project/app/gitbuild-dev.keystore
 
-      - name: Build debug APK
+      - name: Verify app identity and fixed signing key
+        shell: bash
+        run: |
+          GRADLE=project/app/build.gradle
+          grep -Eq "applicationId[[:space:]]+['\"]${EXPECTED_APPLICATION_ID}['\"]" "$GRADLE"
+          grep -Eq "versionName[[:space:]]+['\"]${EXPECTED_VERSION_NAME}['\"]" "$GRADLE"
+          grep -Eq "versionCode[[:space:]]+${EXPECTED_VERSION_CODE}([^0-9]|$)" "$GRADLE"
+          echo "${EXPECTED_KEYSTORE_SHA256}  project/app/gitbuild-dev.keystore" | sha256sum -c -
+          grep -q "debug { signingConfig signingConfigs.debugStable }" "$GRADLE"
+          grep -q "release { minifyEnabled false; signingConfig signingConfigs.debugStable }" "$GRADLE"
+
+      - name: Build update-compatible debug APK
         run: gradle --no-daemon -p project :app:assembleDebug --stacktrace
 
-      - name: Verify APK signature
+      - name: Verify APK signature and signer identity
         shell: bash
         run: |
           APK=project/app/build/outputs/apk/debug/app-debug.apk
           test -s "$APK"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK"
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$APKSIGNER" verify --verbose --print-certs "$APK" | tee /tmp/apksigner.txt
+          ACTUAL_CERT=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' /tmp/apksigner.txt | head -n1 | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          test -n "$ACTUAL_CERT"
+          test "$ACTUAL_CERT" = "$EXPECTED_CERT_SHA256"
 
       - name: Name APK
         shell: bash
         run: |
           mkdir -p out
-          VERSION=$(sed -nE "s/.*versionName[[:space:]]+['\"]([^'\"]+)['\"].*/\1/p" project/app/build.gradle | head -n1)
-          [ -n "$VERSION" ] || VERSION="unknown"
-          cp project/app/build/outputs/apk/debug/app-debug.apk "out/GitBuild_${VERSION}.apk"
+          cp project/app/build/outputs/apk/debug/app-debug.apk "out/GitBuild_${EXPECTED_VERSION_NAME}.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
